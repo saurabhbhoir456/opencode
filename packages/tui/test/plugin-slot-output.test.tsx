@@ -12,6 +12,13 @@ test("a slot that renders bare text crashes only its own contribution", async ()
   expect(setup.captureCharFrame()).not.toContain("hello from a plugin")
 })
 
+test("a plugin can contribute above the home-screen prompt via home.composer.top", async () => {
+  await using plugin = await copyPlugin("home-composer-top")
+  await using setup = await createAppFixture({ config: { animations: false, plugins: [plugin.directory] } })
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("home composer banner"))
+})
+
 test("a dialog that throws while rendering closes instead of crashing the app", async () => {
   await using plugin = await copyPlugin("dialog-throw")
   await using setup = await createAppFixture({ config: { animations: false, plugins: [plugin.directory] } })
