@@ -2,7 +2,10 @@
   List all available models
 
 [1mUSAGE[0m
-  [36mopencode models [flags][0m
+  [36mopencode models [flags] [<provider>][0m
+
+[1mARGUMENTS[0m
+  [32mprovider[0m string    Provider ID to filter models by (optional)
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information
