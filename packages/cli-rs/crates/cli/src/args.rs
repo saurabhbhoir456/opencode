@@ -399,7 +399,9 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             Spec::new("remove", "Remove a plugin from global configuration")
                 .params(&[Param::Arg(arg("package", "configured package specifier"))]),
         ]),
-        Spec::new("models", "List all available models").globals(SERVER_FLAGS),
+        Spec::new("models", "List all available models")
+            .globals(SERVER_FLAGS)
+            .params(&[Param::Arg(optional("provider", "Provider ID to filter models by"))]),
         Spec::new("stats", "Show shareable usage statistics").globals(SERVER_FLAGS).params(&[
             Param::Flag(int("days", "Show the last N days; 0 means today").check(Check::AtLeast(0))),
             Param::Flag(int("year", "Show a calendar year").check(Check::Between(1970, 9999))),
@@ -640,7 +642,7 @@ pub enum Command {
     Auth(AuthArgs),
     Mcp(McpArgs),
     Plugin(PluginArgs),
-    Models,
+    Models(ModelsArgs),
     Stats(StatsArgs),
     Mini(MiniArgs),
     Run(RunArgs),
@@ -785,6 +787,11 @@ pub enum PluginCommand {
     Check,
     Update,
     Remove,
+}
+
+#[derive(Debug)]
+pub struct ModelsArgs {
+    pub provider: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1056,7 +1063,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                 _ => Some(PluginCommand::Remove),
             },
         }),
-        ["models"] => Command::Models,
+        ["models"] => Command::Models(ModelsArgs { provider: v.string("provider") }),
         ["stats"] => Command::Stats(StatsArgs {
             days: v.int("days").map(saturate),
             year: v.int("year").map(saturate),
