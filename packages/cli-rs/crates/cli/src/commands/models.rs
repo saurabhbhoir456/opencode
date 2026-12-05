@@ -5,16 +5,20 @@ use serde_json::Value;
 
 use super::Context;
 use super::client::{block_on, connect, here, locale_compare};
+use crate::args::ModelsArgs;
 
-pub fn run(context: &Context) -> error::Result<()> {
+pub fn run(context: &Context, args: &ModelsArgs) -> error::Result<()> {
     let response = block_on(async {
         let server = connect(context).await?;
         super::client::wait_for_plugins(&server.client, Some(here()?)).await;
         let input = ModelListInput { location: Some(here()?), types: None };
         Ok::<_, error::Error>(server.client.json::<Value>(Client::model_list_call(&input)?).await?)
     })??;
-    let mut models: Vec<String> =
-        data(&response).iter().map(|model| format!("{}/{}", text(&model["providerID"]), text(&model["id"]))).collect();
+    let mut models: Vec<String> = data(&response)
+        .iter()
+        .filter(|model| args.provider.as_deref().is_none_or(|provider| text(&model["providerID"]) == provider))
+        .map(|model| format!("{}/{}", text(&model["providerID"]), text(&model["id"])))
+        .collect();
     models.sort_by(|a, b| locale_compare(a, b));
     if models.is_empty() {
         return Ok(());
