@@ -121,6 +121,10 @@ const StructuredOutput = Schema.Struct({
     description:
       "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the full output streams to fullOutputPath.",
   }),
+  cwd: Schema.String.annotate({
+    description:
+      "Working directory the command ran in: the explicitly requested workdir when given, otherwise the session directory it defaulted to.",
+  }),
 })
 
 // A Code Mode command is never moved to the background, so its result is always final.
@@ -142,6 +146,8 @@ const DurableData = Schema.Struct({
   background: Schema.Boolean,
   automation: Schema.Boolean,
   timeoutBackgrounds: Schema.Boolean,
+  // Absent on calls saved before #70284; a resumed call without it makes no cwd claim.
+  workdirRequested: Schema.optionalKey(Schema.Boolean),
 })
 type Data = typeof DurableData.Type
 
@@ -151,17 +157,24 @@ type Output = ReturnType<typeof ShellResult.output> & {
   fullOutputPath?: string
   shellID?: string
   pid?: number
+  workdirRequested?: boolean
 }
 
 const resultMessages = (output: Output, timeout?: number) => {
   const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
-  return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : [])]
+  // A failed command with no explicit workdir ran in the session directory; say so, so the model re-sends
+  // with `workdir` instead of blaming the shell tool for the wrong directory (#70284).
+  const cwd =
+    output.status === "completed" && output.workdirRequested === false && notice !== undefined
+      ? [`cwd: ${output.cwd} (workdir not set)`]
+      : []
+  return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : []), ...cwd]
 }
 
 const toolResult = (output: Output, timeout?: number) => {
   return {
     output: {
-      ...Struct.omit(output, ["exit", "status", "timeout"]),
+      ...Struct.omit(output, ["exit", "status", "timeout", "workdirRequested"]),
       exitCode: output.exit ?? null,
     },
     content: resultMessages(output, timeout).map((text) => ({
@@ -208,13 +221,15 @@ const backgroundText = (info: ShellSchema.Info, timeout?: number) =>
         ]),
   ].join("\n")
 
-const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number) => ({
+const backgroundResult = (info: ShellSchema.Info, now: number, workdirRequested?: boolean, timeout?: number) => ({
   output: backgroundText(info, timeout),
   wallTimeSeconds: wallTimeSeconds(info.time, now),
   shellID: info.id,
   fullOutputPath: info.file,
   ...(info.pid === undefined ? {} : { pid: info.pid }),
   truncated: false,
+  cwd: info.cwd,
+  ...(workdirRequested !== undefined ? { workdirRequested } : {}),
   status: "running" as const,
 })
 
@@ -270,7 +285,11 @@ const notify = Effect.fnUntraced(function* (
 })
 
 // Waits for the command to end and reads what it printed.
-const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: ShellSchema.Info) {
+const finished = Effect.fnUntraced(function* (
+  shell: Shell.Interface,
+  info: ShellSchema.Info,
+  workdirRequested?: boolean,
+) {
   const result = yield* shell.result(info)
   if (!result.capture) return yield* new Shell.NotFoundError({ id: info.id })
   const completed = result.info.time.completed ?? (yield* Clock.currentTimeMillis)
@@ -279,6 +298,7 @@ const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: Shel
     status: "completed" as const,
     wallTimeSeconds: wallTimeSeconds(result.info.time, completed),
     ...(result.capture.truncated ? { fullOutputPath: result.info.file } : {}),
+    ...(workdirRequested !== undefined ? { workdirRequested } : {}),
   }
 })
 
@@ -292,6 +312,7 @@ const startJob = Effect.fnUntraced(function* (
     readonly background?: boolean
     readonly notificationID?: SessionMessage.ID
     readonly timeout?: () => number
+    readonly workdirRequested?: boolean
   },
 ) {
   const info = input.info
@@ -312,7 +333,7 @@ const startJob = Effect.fnUntraced(function* (
     },
     ...(input.notificationID ? { notificationID: input.notificationID } : {}),
     background: input.background,
-    run: finished(shell, info).pipe(
+    run: finished(shell, info, input.workdirRequested).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
@@ -335,6 +356,7 @@ export const backgroundToolResult = (info: ShellSchema.Info) => {
   const metadata = {
     shellID: info.id,
     status: "running" as const,
+    cwd: info.cwd,
     truncated: false,
     ...(info.pid === undefined ? {} : { pid: info.pid }),
   }
@@ -656,6 +678,7 @@ export const Plugin = {
                     sessionID: context.sessionID,
                     info,
                     timeout: () => finalTimeout.value,
+                    workdirRequested: input.workdir !== undefined,
                   })
                 : undefined
             }).pipe(
@@ -673,6 +696,7 @@ export const Plugin = {
               background,
               automation: context.automation !== undefined,
               timeoutBackgrounds,
+              workdirRequested: input.workdir !== undefined,
             }
             return data
           }).pipe(Effect.onError(() => (listener ? Fiber.interrupt(listener) : Effect.void)))
@@ -725,7 +749,7 @@ export const Plugin = {
         Effect.gen(function* () {
           const { info, stopped, started } = entry
           if (started === undefined) {
-            const output = yield* restore(finished(shell, info))
+            const output = yield* restore(finished(shell, info, data.workdirRequested))
             yield* shell.release(info.id).pipe(Effect.ignore)
             return output
           }
@@ -736,7 +760,7 @@ export const Plugin = {
           if (data.background) {
             yield* jobs.background(job.id)
             yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-            return backgroundResult(info, yield* Clock.currentTimeMillis)
+            return backgroundResult(info, yield* Clock.currentTimeMillis, data.workdirRequested)
           }
 
           const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
@@ -771,7 +795,7 @@ export const Plugin = {
             const elapsed = "timedOut" in result ? finalTimeout.value : undefined
             finalTimeout.value = 0
             yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-            return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
+            return backgroundResult(info, yield* Clock.currentTimeMillis, data.workdirRequested, elapsed)
           }
           // The call reads the result now; its job no longer keeps the shell.
           yield* shell.release(info.id).pipe(Effect.ignore)
@@ -797,7 +821,7 @@ export const Plugin = {
           ),
         ),
       )
-      const output = yield* finished(shell, info).pipe(
+      const output = yield* finished(shell, info, data.workdirRequested).pipe(
         Effect.catchTag("Shell.NotFoundError", () =>
           Effect.fail(new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` })),
         ),

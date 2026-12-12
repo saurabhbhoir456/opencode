@@ -282,6 +282,7 @@ describe("Session.shell", () => {
           source: "shell",
           shellID: message.shellID,
           state: "completed",
+          cwd: fixture.tmp.path,
           exit,
           truncated: false,
         })

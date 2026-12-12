@@ -54,12 +54,12 @@ describe("ShellResult.output", () => {
       capture: { output: "partial\n", truncated: false, killed: "Command was killed: the process daemon stopped" },
     })
     expect(ShellResult.notice(lost)).toBe("Command was killed: the process daemon stopped")
-    expect(ShellResult.metadata(lost)).toMatchObject({ killed: true })
+    expect(ShellResult.metadata(lost)).toMatchObject({ killed: true, cwd: "/tmp" })
   })
 
   test("keeps a removed command's result unchanged", () => {
     const removed = ShellResult.output({ info: info("killed"), capture: undefined })
-    expect(removed).toEqual({ output: ShellResult.unavailable.output, truncated: false })
+    expect(removed).toEqual({ output: ShellResult.unavailable.output, truncated: false, cwd: "/tmp" })
     expect(ShellResult.notice(removed)).toBeUndefined()
   })
 })

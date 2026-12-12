@@ -1106,6 +1106,7 @@ describe("ShellTool", () => {
               truncated: false,
               wallTimeSeconds: expect.any(Number),
               output: "hello",
+              cwd: expect.any(String),
             })
 
             const shortFail = yield* runScript(registry, "call-cm-short-fail", {
@@ -1117,6 +1118,7 @@ describe("ShellTool", () => {
               truncated: false,
               wallTimeSeconds: expect.any(Number),
               output: "body",
+              cwd: expect.any(String),
             })
 
             const cut = yield* runScript(registry, "call-cm-truncated", {
@@ -1130,6 +1132,7 @@ describe("ShellTool", () => {
               fullOutputPath: expect.any(String),
               wallTimeSeconds: expect.any(Number),
               output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
+              cwd: expect.any(String),
             })
             const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
             expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
@@ -1668,7 +1671,7 @@ describe("ShellTool", () => {
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
             text: expect.stringMatching(
-              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/,
+              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx","cwd":"[^"]*"\}\]/,
             ),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
@@ -1708,7 +1711,7 @@ describe("ShellTool", () => {
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
             text: expect.stringMatching(
-              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}/,
+              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx","cwd":"[^"]*"\}/,
             ),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
@@ -2190,12 +2193,57 @@ describe("ShellTool", () => {
         Effect.andThen((settled) =>
           Effect.sync(() => {
             expect(settled.status).toBe("completed")
-            expect(settled.metadata).toMatchObject({ exit: 7, truncated: false })
+            expect(settled.metadata).toMatchObject({ exit: 7, truncated: false, cwd: realpathSync(tmp.path) })
+            expect(settled.output).toMatchObject({ cwd: realpathSync(tmp.path), exitCode: 7 })
             expect(settled.content).toEqual([
               { type: "text", text: "body" },
               { type: "text", text: "Exit code: 7" },
+              { type: "text", text: `cwd: ${realpathSync(tmp.path)} (workdir not set)` },
             ])
           }),
+        ),
+      )
+    }),
+  )
+
+  it.live("surfaces the resolved cwd in shell results", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.promise(() => fs.mkdir(path.join(tmp.path, "src"))).pipe(
+        Effect.andThen(
+          withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const local = realpathSync(tmp.path)
+              const requested = realpathSync(path.join(tmp.path, "src"))
+
+              const ok = yield* executeTool(registry, call({ command: helloCommand }, "call-cwd-ok"))
+              expect(ok.status).toBe("completed")
+              expect(ok.output).toMatchObject({ cwd: local, exitCode: 0 })
+              expect(ok.metadata).toMatchObject({ cwd: local })
+              expect(ok.content).toEqual([{ type: "text", text: "hello" }])
+
+              const failedDefault = yield* executeTool(
+                registry,
+                call({ command: bodyExitCommand }, "call-cwd-fail-default"),
+              )
+              expect(failedDefault.output).toMatchObject({ cwd: local, exitCode: 7 })
+              expect(failedDefault.content).toEqual([
+                { type: "text", text: "body" },
+                { type: "text", text: "Exit code: 7" },
+                { type: "text", text: `cwd: ${local} (workdir not set)` },
+              ])
+
+              const failedRequested = yield* executeTool(
+                registry,
+                call({ command: bodyExitCommand, workdir: "src" }, "call-cwd-fail-requested"),
+              )
+              expect(failedRequested.output).toMatchObject({ cwd: requested, exitCode: 7 })
+              expect(failedRequested.content).toEqual([
+                { type: "text", text: "body" },
+                { type: "text", text: "Exit code: 7" },
+              ])
+            }),
+          ),
         ),
       )
     }),
@@ -2227,6 +2275,7 @@ describe("ShellTool", () => {
                 fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
+                cwd: realpathSync(tmp.path),
               })
               expect(settled.content).toEqual([
                 Expected.text(
@@ -2235,6 +2284,7 @@ describe("ShellTool", () => {
                   ),
                 ),
                 { type: "text", text: "Exit code: 3" },
+                { type: "text", text: `cwd: ${realpathSync(tmp.path)} (workdir not set)` },
               ])
             }),
           ),
@@ -2278,6 +2328,7 @@ describe("ShellTool", () => {
             exitCode: null,
             output: expect.any(String),
             wallTimeSeconds: expect.any(Number),
+            cwd: info.cwd,
           })
           expect(result.output.wallTimeSeconds).toBeGreaterThanOrEqual(0.01)
           expect(result.metadata).not.toHaveProperty("timeout")
@@ -2960,7 +3011,7 @@ describe("ShellTool", () => {
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
             text: expect.stringMatching(
               new RegExp(
-                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n</background-result>$`,
+                `\\nCommand timed out after 0\\.05 seconds\\. If it needs longer and isn't waiting for input, rerun with a larger timeout\\.\\nExit code: ${timedOutExit}\\n\\ncwd: [^\\n]+ \\(workdir not set\\)\\n</background-result>$`,
               ),
             ),
             description: idleCommand,
@@ -2995,7 +3046,7 @@ describe("ShellTool", () => {
           const shellID = settled.metadata?.shellID
           expect(typeof shellID).toBe("string")
           expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
-            text: `<background-result kind="shell" id="${shellID}" state="completed" command="${bodyExitCommand}">\nbody\n\nExit code: 7\n</background-result>`,
+            text: `<background-result kind="shell" id="${shellID}" state="completed" command="${bodyExitCommand}">\nbody\n\nExit code: 7\n\ncwd: ${realpathSync(tmp.path)} (workdir not set)\n</background-result>`,
             description: bodyExitCommand,
             metadata: {
               source: "shell",
@@ -3041,7 +3092,7 @@ describe("ShellTool", () => {
             {
               id: settled.metadata?.shellID,
               status: "completed",
-              output: "(no output)\n\nExit code: 7",
+              output: `(no output)\n\nExit code: 7\n\ncwd: ${realpathSync(tmp.path)} (workdir not set)`,
             },
           ])
         }),

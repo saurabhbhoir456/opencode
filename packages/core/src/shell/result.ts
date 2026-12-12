@@ -10,7 +10,15 @@ export type Result = {
   capture: { output: string; truncated: boolean; killed?: string } | undefined
 }
 
-type Output = { output: string; truncated: boolean; exit?: number; signal?: string; timeout?: boolean; killed?: string }
+type Output = {
+  output: string
+  truncated: boolean
+  cwd: string
+  exit?: number
+  signal?: string
+  timeout?: boolean
+  killed?: string
+}
 
 /** What the model reads for a command that printed nothing; the output itself stays empty. A failed exit has its own notice. */
 export const noOutput = (exit?: number) => (exit === 0 ? "(no output, exit code 0)" : "(no output)")
@@ -27,6 +35,7 @@ export function output(result: Result): Output {
   return {
     output: result.capture?.output ?? unavailable.output,
     truncated: result.capture?.truncated ?? false,
+    cwd: result.info.cwd,
     ...(result.info.exit !== undefined ? { exit: result.info.exit } : {}),
     ...(result.info.signal !== undefined ? { signal: result.info.signal } : {}),
     ...(result.info.status === "timeout" ? { timeout: true } : {}),
@@ -68,6 +77,7 @@ function exitCode(output: Pick<Output, "exit" | "signal">) {
 
 export function metadata(output: Output) {
   return {
+    cwd: output.cwd,
     truncated: output.truncated,
     ...(output.exit !== undefined ? { exit: output.exit } : {}),
     ...(output.signal !== undefined ? { signal: output.signal } : {}),
